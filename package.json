@@ -1,0 +1,10 @@
+{
+  "name": "isomux-mem0",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Reference mem0 plugin for isomux. Throwaway — separate repo by design.",
+  "dependencies": {
+    "mem0ai": "^3.0.0"
+  }
+}
