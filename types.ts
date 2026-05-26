@@ -47,12 +47,37 @@ export interface IsomuxPlugin {
   id: string;
   beforeTurn?: (
     ctx: PluginTurnContext,
-  ) =>
-    | Promise<PluginBeforeTurnResult | void>
-    | PluginBeforeTurnResult
-    | void;
+  ) => Promise<PluginBeforeTurnResult | void> | PluginBeforeTurnResult | void;
   afterTurn?: (
     ctx: PluginTurnContext,
     input: PluginAfterTurnInput,
   ) => Promise<void> | void;
+}
+
+// ---------------------------------------------------------------------------
+// Internal backend interface (cloud.ts / oss.ts). NOT part of the isomux
+// plugin contract — purely an implementation seam inside this repo so
+// `index.ts` can dispatch between the two backends without caring which is
+// in use. `formatRetrievedMemories` is NOT on this interface because it's
+// pure formatting over a structural result type and lives in `./format.ts`;
+// index.ts imports it directly rather than going through the backend.
+//
+// `addExchange` returns the extracted-memories list so callers (the smoke
+// test in particular) can distinguish "add succeeded, extractor returned no
+// facts" from "add failed." The plugin's afterTurn discards the return.
+// ---------------------------------------------------------------------------
+
+import type { RetrievedMemory } from "./format.ts";
+
+export interface MemoryBackend {
+  searchMemories(
+    query: string,
+    ctx: PluginTurnContext,
+    limit?: number,
+  ): Promise<ReadonlyArray<RetrievedMemory>>;
+  addExchange(
+    userText: string,
+    assistantText: string,
+    ctx: PluginTurnContext,
+  ): Promise<ReadonlyArray<RetrievedMemory>>;
 }

@@ -1,0 +1,30 @@
+# Qdrant for the OSS-mode mem0 plugin.
+#
+#   docker compose up -d         # start
+#   docker compose down          # stop (data persists in the named volume)
+#   docker compose down -v       # stop + wipe storage
+#
+# The plugin connects to localhost:6333 by default; override with
+# MEM0_OSS_QDRANT_URL in the isomux server's env.
+#
+# Storage lives in the named volume `qdrant_storage` so a `docker compose
+# down` doesn't drop the collection. To inspect: `docker volume inspect
+# isomux-mem0_qdrant_storage`.
+
+services:
+  qdrant:
+    # Pinned to v1.13.0 to match the `@qdrant/js-client-rest@1.13.0` peer dep
+    # mem0ai brings in. The client rejects server versions more than 1 minor
+    # off (warning, not hard fail, but spammed on every add()/search()).
+    # If a future mem0ai release bumps the client minor, bump this in lockstep.
+    image: qdrant/qdrant:v1.13.0
+    container_name: isomux-mem0-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333" # REST API (mem0 OSS uses this)
+      - "6334:6334" # gRPC (optional; not used by mem0 OSS)
+    volumes:
+      - qdrant_storage:/qdrant/storage
+
+volumes:
+  qdrant_storage:
