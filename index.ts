@@ -1,9 +1,11 @@
 // Mem0 reference plugin for isomux. Dispatches between two backends based
-// on the `MEM0_MODE` env var:
+// on the resolved `mode` from `./config.ts` (which merges env vars, an
+// optional config file at `~/.isomux/plugins/mem0/config.json`, and the
+// hard-coded defaults — env wins, file is the documented operator surface).
 //
-//   MEM0_MODE=cloud  (default) — talks to api.mem0.ai via MEM0_API_KEY.
-//   MEM0_MODE=oss              — talks to a self-hosted Qdrant + embedder
-//                                + extractor LLM. See oss.ts + README.
+//   mode=cloud (default) — talks to api.mem0.ai via MEM0_API_KEY.
+//   mode=oss             — talks to a self-hosted Qdrant + embedder
+//                          + extractor LLM. See oss.ts + README.
 //
 // Hooks:
 //   beforeTurn — retrieves up to 5 relevant memories scoped to the boss
@@ -18,25 +20,9 @@
 
 import type { IsomuxPlugin, MemoryBackend } from "./types.ts";
 import { formatRetrievedMemories } from "./format.ts";
+import { getConfig } from "./config.ts";
 
 const RETRIEVAL_LIMIT = 5;
-
-type Mode = "cloud" | "oss";
-
-/** Parse `MEM0_MODE` strictly:
- *  - unset / empty / "cloud" → cloud (the default)
- *  - "oss"                   → oss
- *  - anything else           → throw with the invalid value quoted
- *  No fuzzy matching: a typo'd `MEM0_MODE=ouss` shouldn't silently fall
- *  through to cloud. */
-function parseMode(): Mode {
-  const raw = process.env.MEM0_MODE;
-  if (raw === undefined || raw === "" || raw === "cloud") return "cloud";
-  if (raw === "oss") return "oss";
-  throw new Error(
-    `MEM0_MODE has invalid value ${JSON.stringify(raw)}; expected "cloud" or "oss".`,
-  );
-}
 
 // Backend resolution is lazy and one-shot. We cache the promise — including
 // rejections — so a misconfigured mode (or a missing OSS dep) surfaces once
@@ -52,17 +38,18 @@ let backendPromise: Promise<MemoryBackend> | null = null;
 
 function getBackend(): Promise<MemoryBackend> {
   if (backendPromise) return backendPromise;
-  // parseMode() runs inside the async IIFE so its throw becomes a normal
-  // promise rejection — no handler-less rejection sitting on the microtask
-  // queue between assignment and the first awaiting hook call. The cached
-  // rejection still propagates to every subsequent caller; fixing a bad
-  // env requires a process restart, not just exporting the right value
-  // (see README "MEM0_MODE / OSS env errors are sticky"). Each backend
-  // module exports a typed `backend: MemoryBackend` adapter so the import
-  // resolves to the interface without an unchecked cast — signature drift
-  // between the backend's functions and the interface fails at compile.
+  // getConfig() throws inside the async IIFE so a malformed config-file
+  // or bad mode env value becomes a normal promise rejection — no
+  // handler-less rejection sitting on the microtask queue between
+  // assignment and the first awaiting hook call. The cached rejection
+  // still propagates to every subsequent caller; fixing a bad config
+  // requires a process restart (see README "Config resolution is
+  // sticky"). Each backend module exports a typed `backend:
+  // MemoryBackend` adapter so the import resolves to the interface
+  // without an unchecked cast — signature drift between the backend's
+  // functions and the interface fails at compile.
   backendPromise = (async () => {
-    const mode = parseMode();
+    const { mode } = getConfig();
     const m =
       mode === "oss" ? await import("./oss.ts") : await import("./cloud.ts");
     return m.backend;

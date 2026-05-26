@@ -26,7 +26,8 @@ function getClient(): MemoryClient {
     throw new Error(
       "MEM0_API_KEY env var not set; mem0 cloud backend cannot reach api.mem0.ai. " +
         "Set it in the operator's env (or the isomux office env file) and restart. " +
-        "Alternatively, set MEM0_MODE=oss to use the self-hosted backend.",
+        'Alternatively, set "mode": "oss" in ~/.isomux/plugins/mem0/config.json ' +
+        "(or MEM0_MODE=oss as an env-var override) to use the self-hosted backend.",
     );
   }
   client = new MemoryClient({ apiKey });

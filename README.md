@@ -6,16 +6,42 @@ This repo is **not** part of isomux. It's a throwaway proof of the plugin contra
 
 ## Choose a backend
 
-Two backends ship in this repo, dispatched at runtime by the `MEM0_MODE` env var:
+Two backends ship in this repo, dispatched at runtime by the resolved `mode`:
 
-| Mode                | Selector                   | Storage                               | Extractor                       | Setup cost                                                              |
-| ------------------- | -------------------------- | ------------------------------------- | ------------------------------- | ----------------------------------------------------------------------- |
-| **cloud** (default) | `MEM0_MODE=cloud` or unset | mem0's hosted service (`api.mem0.ai`) | mem0 server-side                | `MEM0_API_KEY`                                                          |
-| **oss**             | `MEM0_MODE=oss`            | Self-hosted Qdrant                    | Anthropic Claude (configurable) | Qdrant container + `MEM0_OSS_EMBEDDER_API_KEY` + `MEM0_OSS_LLM_API_KEY` |
+| Mode                | Storage                               | Extractor                       | Required credentials                                 |
+| ------------------- | ------------------------------------- | ------------------------------- | ---------------------------------------------------- |
+| **cloud** (default) | mem0's hosted service (`api.mem0.ai`) | mem0 server-side                | `MEM0_API_KEY`                                       |
+| **oss**             | Self-hosted Qdrant                    | Anthropic Claude (configurable) | `MEM0_OSS_EMBEDDER_API_KEY` + `MEM0_OSS_LLM_API_KEY` |
 
-`MEM0_MODE` is parsed strictly. Unset/empty/`cloud` selects cloud; `oss` selects OSS; anything else throws a config error on first use. Either backend can be swapped in/out by changing the env var and restarting isomux.
+### Configuration surface
 
-> ⚠ **MEM0_MODE and OSS env errors are sticky.** The plugin resolves the backend once at first hook call and caches the result — including rejections. If you set a bad value (typo'd mode, missing required key for the active provider), the failure repeats on every subsequent turn until you **restart isomux** with the corrected env. Re-exporting the variable in your shell, or `systemctl --user set-environment`-ing the right value, does not retroactively fix the running process; the cached rejected promise outlives the env change.
+Non-secret config (mode, Qdrant URL, collection name, providers, models, dimension, infer flag) lives in a JSON file at `<plugin-dir>/config.json` — i.e. next to this README, in whichever directory you cloned the plugin into. Override the path with `MEM0_CONFIG_FILE` if you want central or shared config across multiple plugin checkouts. API keys remain in env — they're secrets and shouldn't sit in an inspectable file. Three sources are merged with this precedence (highest first):
+
+1. **Per-setting env vars** (`MEM0_MODE`, `MEM0_OSS_QDRANT_URL`, `MEM0_OSS_COLLECTION`, …) — overrides for ad-hoc cases (CI, smoke test, one-off experiments).
+2. **Config file** — the operator-friendly surface for everything else.
+3. **Hard-coded defaults** baked into the plugin.
+
+Copy `config.example.json` from this repo to `config.json` (same directory) as a starting point. `config.json` is `.gitignore`d — it's intentionally local operator state, not meant to be committed with the plugin. Every field is optional; omit any field to inherit the default. Schema is validated at parse time — a malformed value throws once with a clear message rather than failing deep inside mem0.
+
+```json
+{
+  "mode": "oss",
+  "oss": {
+    "qdrantUrl": "http://localhost:6333",
+    "collection": "isomux_mem0",
+    "embedderProvider": "openai",
+    "embedderModel": "text-embedding-3-small",
+    "embeddingDimension": 1536,
+    "llmProvider": "anthropic",
+    "llmModel": "claude-haiku-4-5",
+    "infer": true
+  }
+}
+```
+
+`mode` is parsed strictly. `cloud` / `oss` are accepted; anything else throws. Default is `cloud`.
+
+> ⚠ **Config resolution is sticky.** The plugin resolves config once at first hook call and caches the result — including rejections. If you set a bad value (typo'd mode, malformed JSON, missing required key for the active provider), the failure repeats on every subsequent turn until you **restart isomux** with the corrected config. Editing the file or re-exporting an env var does not retroactively fix the running process; the cached rejected promise outlives the change.
 
 ## Common setup (both modes)
 
@@ -79,31 +105,35 @@ cd ~/nil/isomux-mem0
 docker compose up -d
 # verify: curl -s localhost:6333/healthz   # should return "healthz check passed"
 
-# 2. select OSS mode and provide keys
-#
-# Put these directly in the isomux systemd unit file as `Environment=` lines.
-# DO NOT use `systemctl --user set-environment` — that command writes to the
-# per-user systemd manager's persistent env, which is inherited by every user
-# service and survives daemon-reload / restart. There is no way to "remove"
-# the key from a service without also unsetting it for every other service.
-# It's also invisible to anyone reading the unit file later.
+# 2. create the config file. The plugin reads ./config.json (next to its own
+#    source) by default. config.example.json in this repo is a ready-to-copy
+#    starting point with the OpenAI/Anthropic defaults populated. Note that
+#    config.json is .gitignore'd — operator settings stay local to your
+#    checkout, not committed alongside the plugin code.
+cp config.example.json config.json
+# Edit config.json to swap providers, change the Qdrant collection, point
+# at a remote Qdrant, etc. See the field table below.
+
+# 3. put the API keys in the isomux systemd unit file as `Environment=` lines.
+#    Keys are the ONLY config that stays in env — they're secrets, the file is
+#    for the rest. DO NOT use `systemctl --user set-environment` for keys —
+#    that writes to the per-user systemd manager's persistent env, inherited
+#    by every user service and invisible to unit-file readers. Unit-file
+#    `Environment=` keeps the credential scoped to isomux and grep-discoverable.
 #
 #   [Service]
-#   Environment=MEM0_MODE=oss
 #   Environment=MEM0_OSS_EMBEDDER_API_KEY=sk-...        # OpenAI
 #   Environment=MEM0_OSS_LLM_API_KEY=sk-ant-...         # Anthropic
 #
 # IMPORTANT — do not use the canonical OPENAI_API_KEY / ANTHROPIC_API_KEY
-# names here. isomux spawns the Claude Agent SDK as a subprocess, and the
-# SDK treats ANTHROPIC_API_KEY in its env as "use API billing", silently
-# overriding the user's subscription OAuth. The plugin-namespaced names
-# above keep mem0's credentials scoped to mem0.
+# names. isomux spawns the Claude Agent SDK as a subprocess; the SDK treats
+# ANTHROPIC_API_KEY in its env as "use API billing", silently overriding the
+# user's subscription OAuth. The plugin-namespaced names above keep mem0's
+# credentials scoped to mem0.
 
-# 3. (optional) verify the OSS path before flipping isomux to it.
+# 4. (optional) verify the OSS path before flipping isomux to it.
 #
-# Keys live in the unit file, NOT your shell. The unit file's env is
-# inherited by the isomux service process at start time but isn't
-# visible to interactive shell commands. Bridge them in for one run:
+# Keys live in the unit file, NOT your shell. Bridge them in for one run:
 MEM0_OSS_SMOKE_LIVE=1 \
   MEM0_OSS_EMBEDDER_API_KEY="sk-..." \
   MEM0_OSS_LLM_API_KEY="sk-ant-..." \
@@ -112,24 +142,35 @@ MEM0_OSS_SMOKE_LIVE=1 \
 # cannot retrieve it. Uses a per-run collection name; safe to run
 # alongside production data.
 
-# 4. restart isomux
+# 5. restart isomux
+systemctl --user daemon-reload
 systemctl --user restart isomux
 ```
 
-### OSS env vars
+### Config-file fields
 
-| Variable                       | Default                  | Notes                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MEM0_OSS_EMBEDDER_API_KEY`    | (none)                   | **Required** when `MEM0_OSS_EMBEDDER_PROVIDER=openai` (the default). Plugin-namespaced — intentionally _not_ `OPENAI_API_KEY`, to keep this credential from leaking into the Claude Agent SDK subprocesses isomux spawns (the SDK auto-picks up canonical names). Unused when the embedder is `ollama`.                         |
-| `MEM0_OSS_LLM_API_KEY`         | (none)                   | **Required** when `MEM0_OSS_LLM_PROVIDER=anthropic` (the default). Plugin-namespaced — intentionally _not_ `ANTHROPIC_API_KEY`, for the same Claude-SDK-billing-leak reason. Unused when the extractor is `ollama`.                                                                                                             |
-| `MEM0_OSS_QDRANT_URL`          | `http://localhost:6333`  | Qdrant REST endpoint. For Qdrant Cloud, append the explicit port (e.g. `https://xxx.qdrant.io:6333`) — `mem0ai/oss`'s URL parser falls back to 6333 when the port is absent, which mismatches Qdrant Cloud's `:6333` requirement for REST.                                                                                      |
-| `MEM0_OSS_COLLECTION`          | `isomux_mem0`            | Qdrant collection name. **Change this whenever you switch embedders** — vector dimensions must match the collection.                                                                                                                                                                                                            |
-| `MEM0_OSS_EMBEDDER_PROVIDER`   | `openai`                 | Plugin's env surface only wires `apiKey` for `openai` (via `MEM0_OSS_EMBEDDER_API_KEY`) and assumes `ollama` needs no key. Other providers mem0-oss accepts (`lmstudio`, `google`, `azure_openai`, `langchain`) are selectable but require code changes here to plumb their credentials.                                        |
-| `MEM0_OSS_EMBEDDER_MODEL`      | `text-embedding-3-small` | If you change this, also change `MEM0_OSS_EMBEDDING_DIMENSION` to match the new model's output dimension and `MEM0_OSS_COLLECTION` to a fresh name (Qdrant locks dimension at collection-create time).                                                                                                                          |
-| `MEM0_OSS_EMBEDDING_DIMENSION` | `1536`                   | Positive integer. Must match the embedder's output dimension. Used for both the embedder config and the Qdrant collection dimension. Any non-positive-integer value throws.                                                                                                                                                     |
-| `MEM0_OSS_LLM_PROVIDER`        | `anthropic`              | Plugin's env surface only wires `apiKey` for `anthropic` (via `MEM0_OSS_LLM_API_KEY`) and assumes `ollama` needs no key. Other providers mem0-oss accepts (`openai`, `groq`, `lmstudio`, `google`, `azure_openai`, `mistral`, `deepseek`, `langchain`) are selectable but require code changes here to plumb their credentials. |
-| `MEM0_OSS_LLM_MODEL`           | `claude-haiku-4-5`       | Extractor model. Haiku is cheap+fast; bump to Sonnet/Opus if extraction quality looks weak.                                                                                                                                                                                                                                     |
-| `MEM0_OSS_INFER`               | `true`                   | Set to literal `"false"` to skip the extractor LLM entirely and store raw text. Note: the embedder is still called on every add(), so this is a degraded mode only when _the extractor_ is the failing dep — not the embedder. Any value other than `"true"` / `"false"` throws.                                                |
+The config file (`<plugin-dir>/config.json` by default, or wherever `MEM0_CONFIG_FILE` points) holds the non-secret OSS config. All fields are optional; omit any to inherit its default. Each field also has an env-var override (highest priority).
+
+| Field (config file)      | Env override                   | Default                  | Notes                                                                                                                                                                                                                                                                                                             |
+| ------------------------ | ------------------------------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode` (top-level)       | `MEM0_MODE`                    | `cloud`                  | `"cloud"` or `"oss"`. Anything else throws.                                                                                                                                                                                                                                                                       |
+| `oss.qdrantUrl`          | `MEM0_OSS_QDRANT_URL`          | `http://localhost:6333`  | Qdrant REST endpoint. For Qdrant Cloud, append the explicit port (e.g. `https://xxx.qdrant.io:6333`) — `mem0ai/oss`'s URL parser falls back to 6333 when the port is absent, which mismatches Qdrant Cloud's `:6333` requirement for REST.                                                                        |
+| `oss.collection`         | `MEM0_OSS_COLLECTION`          | `isomux_mem0`            | Qdrant collection name. **Change this whenever you switch embedders** — vector dimensions must match the collection.                                                                                                                                                                                              |
+| `oss.embedderProvider`   | `MEM0_OSS_EMBEDDER_PROVIDER`   | `openai`                 | Plugin only wires `apiKey` for `openai` (via `MEM0_OSS_EMBEDDER_API_KEY`) and assumes `ollama` needs no key. Other providers mem0-oss accepts (`lmstudio`, `google`, `azure_openai`, `langchain`) are selectable but require code changes here to plumb their credentials.                                        |
+| `oss.embedderModel`      | `MEM0_OSS_EMBEDDER_MODEL`      | `text-embedding-3-small` | If you change this, also change `embeddingDimension` to match the new model's output dimension and `collection` to a fresh name (Qdrant locks dimension at collection-create time).                                                                                                                               |
+| `oss.embeddingDimension` | `MEM0_OSS_EMBEDDING_DIMENSION` | `1536`                   | Positive integer. Must match the embedder's output dimension. Used for both the embedder config and the Qdrant collection dimension. Any non-positive-integer value throws.                                                                                                                                       |
+| `oss.llmProvider`        | `MEM0_OSS_LLM_PROVIDER`        | `anthropic`              | Plugin only wires `apiKey` for `anthropic` (via `MEM0_OSS_LLM_API_KEY`) and assumes `ollama` needs no key. Other providers mem0-oss accepts (`openai`, `groq`, `lmstudio`, `google`, `azure_openai`, `mistral`, `deepseek`, `langchain`) are selectable but require code changes here to plumb their credentials. |
+| `oss.llmModel`           | `MEM0_OSS_LLM_MODEL`           | `claude-haiku-4-5`       | Extractor model. Haiku is cheap+fast; bump to Sonnet/Opus if extraction quality looks weak.                                                                                                                                                                                                                       |
+| `oss.infer`              | `MEM0_OSS_INFER`               | `true`                   | Set to `false` to skip the extractor LLM entirely and store raw text. The embedder is still called on every add(), so this is a degraded mode only when _the extractor_ is the failing dep — not the embedder.                                                                                                    |
+
+Env vars NOT in the config file (secrets — stay in env):
+
+| Env var                     | Required when                        | Notes                                                                                                                                                                                      |
+| --------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `MEM0_API_KEY`              | mode=cloud                           | mem0 cloud API key.                                                                                                                                                                        |
+| `MEM0_OSS_EMBEDDER_API_KEY` | mode=oss + `embedderProvider=openai` | Plugin-namespaced — intentionally _not_ `OPENAI_API_KEY`, to keep this credential from leaking into the Claude Agent SDK subprocesses isomux spawns. Unused when the embedder is `ollama`. |
+| `MEM0_OSS_LLM_API_KEY`      | mode=oss + `llmProvider=anthropic`   | Plugin-namespaced — intentionally _not_ `ANTHROPIC_API_KEY`, for the same Claude-SDK-billing-leak reason. Unused when the extractor is `ollama`.                                           |
+| `MEM0_CONFIG_FILE`          | (optional)                           | Path to a non-default config file location.                                                                                                                                                |
 
 ### Going fully local
 
@@ -138,18 +179,27 @@ For zero outbound API calls in OSS mode, switch the embedder and extractor to Ol
 ```bash
 ollama pull nomic-embed-text          # or any local embedding model
 ollama pull llama3.1:8b               # or any local instruct model
-
-systemctl --user set-environment MEM0_OSS_EMBEDDER_PROVIDER=ollama
-systemctl --user set-environment MEM0_OSS_EMBEDDER_MODEL=nomic-embed-text
-systemctl --user set-environment MEM0_OSS_EMBEDDING_DIMENSION=768
-systemctl --user set-environment MEM0_OSS_LLM_PROVIDER=ollama
-systemctl --user set-environment MEM0_OSS_LLM_MODEL=llama3.1:8b
-# Different embedder means a different vector dimension — use a fresh collection:
-systemctl --user set-environment MEM0_OSS_COLLECTION=isomux_mem0_local
-systemctl --user restart isomux
 ```
 
-`nomic-embed-text` returns 768-dim vectors (vs OpenAI's 1536). Three things must change together when swapping embedders: the embedder provider/model, `MEM0_OSS_EMBEDDING_DIMENSION` to match the new model's output, and `MEM0_OSS_COLLECTION` to a fresh name (Qdrant locks dimension at collection-create time and won't accept a different vector size into an existing collection).
+Edit `<plugin-dir>/config.json`:
+
+```json
+{
+  "mode": "oss",
+  "oss": {
+    "embedderProvider": "ollama",
+    "embedderModel": "nomic-embed-text",
+    "embeddingDimension": 768,
+    "llmProvider": "ollama",
+    "llmModel": "llama3.1:8b",
+    "collection": "isomux_mem0_local"
+  }
+}
+```
+
+Then `systemctl --user restart isomux`. (Ollama needs no API keys, so the unit file's `Environment=` lines for `MEM0_OSS_EMBEDDER_API_KEY` / `MEM0_OSS_LLM_API_KEY` can be removed too, though leaving them in does no harm.)
+
+`nomic-embed-text` returns 768-dim vectors (vs OpenAI's 1536). Three things must change together when swapping embedders: the embedder provider/model, `embeddingDimension` to match the new model's output, and `collection` to a fresh name (Qdrant locks dimension at collection-create time and won't accept a different vector size into an existing collection).
 
 ### Latency budget
 
@@ -195,7 +245,7 @@ Plugin throws and timeouts are caught by isomux's hook bus and logged to `~/.iso
 - **No scope classifier.** Every fact goes under the boss's `user_id`. Cross-boss leakage is impossible (mem0 partitions on `user_id`); the cost is that office-tier facts get duplicated per boss.
 - **Skips failed/interrupted turns.** A later iteration may store the partial exchange behind a flag.
 - **Original user text, not full prefixed payload.** `afterTurn` stores `ctx.originalText` (sender-prefix-free, plugin-prefix-free user input) rather than `input.userTextSent` (which includes other plugins' prefix blocks plus mem0's own retrieved-memories block). Otherwise the extractor would learn from its own output.
-- **OSS mode is not fully local by default.** Qdrant is self-hosted; the embedder (OpenAI) and extractor (Anthropic) still call out. Swap to Ollama for both via `MEM0_OSS_*_PROVIDER` env vars if full local matters — see "Going fully local" above.
+- **OSS mode is not fully local by default.** Qdrant is self-hosted; the embedder (OpenAI) and extractor (Anthropic) still call out. Swap to Ollama for both by setting `oss.embedderProvider` and `oss.llmProvider` to `"ollama"` in the config file (or the corresponding `MEM0_OSS_*_PROVIDER` env vars as overrides) if full local matters — see "Going fully local" above.
 
 ## Why a separate repo
 

@@ -1,0 +1,13 @@
+{
+  "mode": "oss",
+  "oss": {
+    "qdrantUrl": "http://localhost:6333",
+    "collection": "isomux_mem0",
+    "embedderProvider": "openai",
+    "embedderModel": "text-embedding-3-small",
+    "embeddingDimension": 1536,
+    "llmProvider": "anthropic",
+    "llmModel": "claude-haiku-4-5",
+    "infer": true
+  }
+}

@@ -1,2 +1,7 @@
 node_modules/
 .DS_Store
+
+# Operator-edited config file. Intentionally local-only state —
+# config.example.json is the tracked template; copy it to config.json
+# and edit there. See README "Configuration surface".
+/config.json
