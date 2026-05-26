@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "description": "Reference mem0 plugin for isomux. Throwaway — separate repo by design.",
+  "description": "mem0 memory layer for isomux agents. Lives outside the isomux repo to keep mem0ai's transitive deps isolated from the host.",
   "dependencies": {
     "mem0ai": "^3.0.0"
   }

@@ -1,8 +1,8 @@
 # isomux-mem0
 
-A reference [mem0](https://mem0.ai) plugin for [isomux](https://github.com/nmamano/isomux). Demonstrates isomux's first-party plugin contract end-to-end.
+A [mem0](https://mem0.ai) memory layer for [isomux](https://github.com/nmamano/isomux) agents. Extracts facts from each user/assistant turn and surfaces relevant ones to the agent on subsequent turns, so the boss doesn't keep re-stating context the agent should already know.
 
-This repo is **not** part of isomux. It's a throwaway proof of the plugin contract that lives outside the isomux git history. Operators enable it by referencing this directory's absolute path from `office-config.json`'s `enabledPlugins` — no symlink, no copy. See setup below.
+The plugin lives outside the isomux git history to keep `mem0ai`'s wide transitive dep tree (Anthropic, OpenAI, Qdrant client, Ollama, multiple vector-store adapters) isolated from the host. Operators enable it by referencing this directory's absolute path from `office-config.json`'s `enabledPlugins` — no symlink, no copy. See setup below.
 
 ## Choose a backend
 
@@ -234,7 +234,7 @@ Two hooks fire from isomux core for every agent turn:
 
 `user_id` deliberately uses the stable hex id rather than the display name — a boss rename mustn't orphan their memories. The display name still goes into `metadata.username` for human-readability of records in the mem0 dashboard.
 
-Every fact is stored under the boss's `user_id` in v0 — no scope classifier yet, so "office-wide" facts get duplicated per boss. Adding a classifier later requires mem0's `custom_fact_extraction_prompt` plus an extra LLM call; out of v0 scope.
+Every fact is stored under the boss's `user_id` and the writing agent's `agent_id`. Cross-boss isolation falls out of `user_id` partitioning. Cross-agent sharing within one boss (so a preference stated to one agent surfaces for the others) is a planned extension via a scope classifier at extraction time — see the Phase 3 design notes.
 
 ## Failure handling
 
@@ -242,11 +242,11 @@ Plugin throws and timeouts are caught by isomux's hook bus and logged to `~/.iso
 
 ## Tradeoffs
 
-- **No scope classifier.** Every fact goes under the boss's `user_id`. Cross-boss leakage is impossible (mem0 partitions on `user_id`); the cost is that office-tier facts get duplicated per boss.
-- **Skips failed/interrupted turns.** A later iteration may store the partial exchange behind a flag.
-- **Original user text, not full prefixed payload.** `afterTurn` stores `ctx.originalText` (sender-prefix-free, plugin-prefix-free user input) rather than `input.userTextSent` (which includes other plugins' prefix blocks plus mem0's own retrieved-memories block). Otherwise the extractor would learn from its own output.
-- **OSS mode is not fully local by default.** Qdrant is self-hosted; the embedder (OpenAI) and extractor (Anthropic) still call out. Swap to Ollama for both by setting `oss.embedderProvider` and `oss.llmProvider` to `"ollama"` in the config file (or the corresponding `MEM0_OSS_*_PROVIDER` env vars as overrides) if full local matters — see "Going fully local" above.
+- **Per-agent scope, not per-boss.** Each fact is stored under the writing agent's `agent_id` within the boss's `user_id` partition. Cross-boss leakage is impossible; the trade is that a fact a boss states to one agent isn't visible to their other agents. A scope classifier to widen sharing per fact is on the roadmap.
+- **Skips failed/interrupted turns.** Partial assistant text tends to extract noise, so the writer stays out of those turns. Storing them behind a flag is a future option.
+- **Stores original user text, not the full prefixed payload.** `afterTurn` uses `ctx.originalText` (sender-prefix-free, plugin-prefix-free user input) rather than `input.userTextSent` (which includes other plugins' prefix blocks plus mem0's own retrieved-memories block). Otherwise the extractor would learn from its own output.
+- **OSS mode self-hosts storage, not inference.** Qdrant runs locally; the embedder (OpenAI) and extractor (Anthropic) still call out by default. For zero outbound traffic, switch both to Ollama via `oss.embedderProvider` and `oss.llmProvider` in the config file — see "Going fully local" above.
 
 ## Why a separate repo
 
-The plugin system is the long-lived investment for isomux. Mem0 is one of several plausible integrations (audit, redaction, observability) and may be discarded after the interview-substance value is served. Keeping it outside isomux's git history makes that disposal painless and keeps `isomux/bun.lock` free of `mem0ai`'s transitive deps.
+Two reasons. First, `mem0ai` pulls in a wide transitive dep tree — Anthropic, OpenAI, Qdrant client, Ollama, and multiple vector-store adapters — that has no business in the host's `bun.lock`. Keeping it out shortens boot time and shrinks the audit surface for isomux itself. Second, this is one of several plausible plugins (audit, redaction, observability) that should evolve and version on their own cadence. The `{id, path}` enablement shape in `office-config.json` is designed exactly for plugins that live on their own.
